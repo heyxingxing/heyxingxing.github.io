@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>术语 · FWF</title>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="topbar">
+<nav class="site"><a href="index.html">首页</a><a href="1_pipeline/index.html">管线</a><a href="2_data/index.html">数据</a><a href="3_sft/index.html">SFT</a><a href="4_eval/index.html">评测</a><a class="on" href="glossary.html">术语</a></nav>
+<nav class="toc"><a href="#pipeline">管线</a><a href="#data">数据</a><a href="#train">训练</a><a href="#eval">评测</a></nav>
+</div>
+<header>
+<h1>术语</h1>
+<p>四块文档共用的一份术语表。</p>
+</header>
+<main>
+
+<section id="pipeline">
+<h2>管线</h2>
+<table>
+<tr><th>词</th><th>意思</th></tr>
+<tr><td>实体（entity）</td><td>第一阶段跟踪到的一个物体。编号相同不保证是同一个物理物体</td></tr>
+<tr><td>观测（observation）</td><td>某个实体在某一帧上的一条记录：mask、框、特征</td></tr>
+<tr><td>空缺（gap）</td><td>实体检测不到的时段，不区分遮挡、出画还是跟丢</td></tr>
+<tr><td>包（package）</td><td>第二阶段里一个实体对应一个包，里面装着它的候选</td></tr>
+<tr><td>候选（candidate）</td><td>某实体 + 某时刻 + 某区域，是第三阶段要去看的地方</td></tr>
+<tr><td>首读 / 近读</td><td>第三阶段的前两步：先记录变化，再把一个小位置放大逐帧描述。都不判断真假</td></tr>
+<tr><td>局部判断员（local expert）</td><td>对一个候选位置回答两个问题：有没有视觉异常（abnormal），是否支持 AI 生成（ai_generated）。<b>SFT 训练的就是它</b></td></tr>
+<tr><td>判断员请求（job）</td><td>发给判断员的一次请求：若干张固定裁剪图加拼图</td></tr>
+<tr><td>固定裁剪 / 拼图</td><td>固定裁剪是同一块区域在连续几帧上的放大图；拼图是把几个时刻、几个尺度的画面拼成一张</td></tr>
+<tr><td>读数（reading）</td><td>判断员对一个请求的回答，每个问题是 yes / no / unclear</td></tr>
+<tr><td>复核（v2.6 的 verify）</td><td>把近读写下的可见事实附在判断员请求末尾，让判断员核对是否属实。和数据里的"核验"不是一回事</td></tr>
+<tr><td>候选票</td><td>一个候选内各处判断的多数票：判假、判真或不确定</td></tr>
+<tr><td>弃权</td><td>判断员回答"不确定"。弃权的候选不进分母</td></tr>
+<tr><td>视频得分</td><td>判假候选数 ÷（判假 + 判真候选数）</td></tr>
+<tr><td>红线 33/68</td><td>视频得分 ≥ 0.485 判假。11-27 按 DeepSeek 的打分在 test24 的 12 条视频上定的</td></tr>
+<tr><td>选证（expert_pick）</td><td>从判断员读数里挑出 2–3 条证据，写成报告 report.xml</td></tr>
+<tr><td>运行指纹</td><td>由配置文件内容等算出的哈希。运行中途改配置，续跑会被拒绝</td></tr>
+</table>
+</section>
+
+<section id="data">
+<h2>数据</h2>
+<table>
+<tr><th>词</th><th>意思</th></tr>
+<tr><td>正样本 / 负样本</td><td>标准答案是"有瑕疵、是生成的" / "正常、是真的"的样本。本项目的负样本只取自真实视频</td></tr>
+<tr><td>视频级标签 / 位置级标签</td><td>只知道整条视频的真假 / 知道瑕疵在第几秒、画面哪个位置。训练判断员需要位置级标签</td></tr>
+<tr><td>核验（expert_v1 的 verify）</td><td>让 qwen3-vl-plus 看着人工 note 判断：这个瑕疵在裁剪图里还看得见吗</td></tr>
+<tr><td>强制选择</td><td>同时给模型真 note 和一条无关 note，看它能不能选对，用来检验核验是否可信</td></tr>
+<tr><td>诱饵（decoy）</td><td>真实画面配上某个正样本的 note，用来测核验器有多容易说 yes</td></tr>
+<tr><td>内容倾向</td><td>只根据画面内容（不看瑕疵）预测"这是假样本"的概率，用 ImageNet 预训练的分类网络算。在 0.3–0.7 之间算"内容平衡"</td></tr>
+<tr><td>几何打标签</td><td>用请求的裁剪框和人工标注框的时空重叠，决定这个请求的标准答案</td></tr>
+<tr><td>FREEZE / 排除名单</td><td>FREEZE 是测试集文件的哈希清单，证明没被改过；排除名单列出训练不能用的视频</td></tr>
+</table>
+</section>
+
+<section id="train">
+<h2>训练</h2>
+<table>
+<tr><th>词</th><th>意思</th></tr>
+<tr><td>LoRA</td><td>不改原模型权重，只在部分层旁边加一对小矩阵来训练。R1 只训了 1.41% 的参数</td></tr>
+<tr><td>epoch / 步</td><td>把训练集完整过一遍叫一个 epoch。R1 训了 2 个 epoch，每步 16 条样本，共 626 步</td></tr>
+<tr><td>梯度裁剪</td><td>梯度的总长度超过阈值（这里是 1.0）时按比例整体缩小，防止某一步更新太猛</td></tr>
+<tr><td>强制前缀 / P(yes)</td><td>预先把回复开头写好，只看模型接下来写 yes、no、unclear 的概率；P(yes) 是 yes 在三者中的占比</td></tr>
+</table>
+</section>
+
+<section id="eval">
+<h2>评测</h2>
+<table>
+<tr><th>词</th><th>意思</th></tr>
+<tr><td>开发集 / 测试集</td><td>开发集可以看标签、反复调；测试集只在最后测，测之前所有设置都要冻结</td></tr>
+<tr><td>盲测</td><td>这批数据在测之前没有参与过任何设计和调参</td></tr>
+<tr><td>封存</td><td>建好后用哈希锁住、只读，防止被改动或偷看</td></tr>
+<tr><td>AUROC（AUC）</td><td>随机抽一个假样本和一个真样本，假样本得分更高的概率。0.5 等于瞎猜，1.0 是完美；不依赖阈值</td></tr>
+<tr><td>平衡准确率</td><td>假样本判对率和真样本判对率的平均。真假数量不等时比普通准确率公平</td></tr>
+<tr><td>置信区间</td><td>把视频（或场景、来源组）有放回地重抽几千次、反复算指标，取中间 95% 的范围。区间宽说明样本少、结论不稳</td></tr>
+<tr><td>配对差值</td><td>两个系统在同一批视频、同一次重抽上的指标之差，比分别算再相减更灵敏</td></tr>
+<tr><td>捷径</td><td>和真假标签相关、但不是真正伪造痕迹的特征，比如时长、帧率、分辨率。模型可能靠它"猜对"</td></tr>
+<tr><td>分层报告</td><td>把结果按时长、帧率、生成器等分组分别报告，看成绩是不是靠捷径得来的</td></tr>
+<tr><td>预注册</td><td>测试之前先把要比什么、怎么判定写下来，防止看到结果再改规则</td></tr>
+<tr><td>IoU</td><td>两个框的交集面积除以并集面积，衡量框对得准不准</td></tr>
+</table>
+</section>
+
+</main>
+</body>
+</html>
