@@ -151,6 +151,7 @@ async function loadGpu() {
     S.gpu.push(...d.samples);
     S.gpuSince = d.samples[d.samples.length - 1].t;
   }
+  renderMem();
   const cut = now() - 24 * 3600;
   let i = 0;
   while (i < S.gpu.length && S.gpu[i].t < cut) i++;
@@ -459,6 +460,7 @@ function trainDefs() {
 function renderRun() {
   renderRunCard();
   mixTick();
+  renderUtil();
   if (!V) return;
   for (const d of trainDefs()) {
     const c = card('#train-grid', d);
@@ -533,6 +535,7 @@ async function loadMix() {
   M.run = run;
   if (!M.missing) mixPrep();
   renderMix();
+  renderUtil();
 }
 
 function rgba(hex, a, toward = null, t = 0) {
@@ -870,6 +873,134 @@ function renderGpu() {
   }
 }
 
+// ---------- utilization ----------
+
+// Ring chart: segments drawn clockwise from 12 o'clock over a track; values are fractions of the whole ring.
+function donut(segs, center, sub, size = 124, w = 14) {
+  const c = size / 2, r = (size - w) / 2, C = 2 * Math.PI * r;
+  let off = 0, arcs = '';
+  for (const s of segs) {
+    const len = Math.max(0, Math.min(1, s.v)) * C;
+    if (len > 0.5) arcs += `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${s.color}" stroke-width="${w}"
+      stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}"><title>${esc(s.label)}</title></circle>`;
+    off += len;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+    <g transform="rotate(-90 ${c} ${c})"><circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="var(--line)" stroke-width="${w}"/>${arcs}</g>
+    <text x="${c}" y="${c + 2}" text-anchor="middle" class="dn-c">${esc(center)}</text>
+    <text x="${c}" y="${c + 19}" text-anchor="middle" class="dn-s">${esc(sub)}</text></svg>`;
+}
+
+const lgRow = (color, label, value, note = '') =>
+  `<div class="r"><i class="swatch" style="background:${color}"></i>${esc(label)}<b>${value}</b>${note ? `<span class="s">${note}</span>` : ''}</div>`;
+
+// Latest SM clock per GPU (MHz) from the newest GPU sample that has it.
+function smClock() {
+  for (let i = S.gpu.length - 1; i >= 0; i--) {
+    const v = Object.values(S.gpu[i].g).map(r => r[5]).filter(x => x != null);
+    if (v.length) return v.reduce((a, b) => a + b, 0) / v.length;
+  }
+  return null;
+}
+
+// Per-step MFU / HFU (%) from the planned FLOPs of each step and its measured time.
+function utilView() {
+  if (!M || M.missing || M.run !== S.run || !M.gflops || !V || !R || !R.hw || R.name !== M.run || !V.step.length) return null;
+  const peak = R.hw.tflops * 1e3 * (R.meta.world || 1);  // GFLOP/s of all GPUs
+  const pct = (g, i) => g[V.step[i] - 1] != null ? 100 * g[V.step[i] - 1] / (V.secs[i] * peak) : null;
+  const mfu = V.step.map((s, i) => pct(M.gflops, i)), hfu = V.step.map((s, i) => pct(M.gflops_hw, i));
+  const agg = (g, from) => {
+    let f = 0, t = 0;
+    for (let i = from; i < V.step.length; i++) if (g[V.step[i] - 1] != null) { f += g[V.step[i] - 1]; t += V.secs[i]; }
+    return t ? 100 * f / (t * peak) : null;
+  };
+  const k = Math.max(0, V.step.length - 50);
+  return {mfu, hfu, mfu50: agg(M.gflops, k), hfu50: agg(M.gflops_hw, k), mfuAll: agg(M.gflops, 0), peak,
+    tflops50: agg(M.gflops, k) / 100 * R.hw.tflops};
+}
+
+function renderUtil() {
+  renderMfu();
+  renderTime();
+  renderMem();
+}
+
+function renderMfu() {
+  const el = $('#u-mfu'), U = utilView();
+  if (!U) {
+    el.innerHTML = `<div class="util-h"><span>算力利用率 · MFU</span></div><div class="empty-box">${M && M.missing
+      ? '需要这个 run 的 batch mix 数据（scripts/monitor/batch_mix.py 会一并算出每步 FLOPs）' : '等待训练数据…'}</div>`;
+    if (cards.mfu) cards.mfu.destroy();
+    $('#mfu-grid').hidden = true;
+    return;
+  }
+  const hw = R.hw, fm = M.flops, clk = smClock(), m = U.mfu50, h = U.hfu50;
+  el.innerHTML = `<div class="util-h"><span>算力利用率 · MFU</span><span class="st">近 50 步</span></div>
+    <div class="util-body">${donut([{v: m / 100, color: BLUE, label: '有效计算'}, {v: (h - m) / 100, color: rgba(PURPLE, 0.75), label: '激活重算'}],
+      m.toFixed(1) + '%', 'MFU')}
+    <div class="lg">${lgRow(BLUE, '有效计算 MFU', m.toFixed(1) + '%', U.tflops50.toFixed(1) + ' TFLOPS/卡')}
+      ${lgRow(rgba(PURPLE, 0.75), '激活重算', (h - m).toFixed(1) + '%', `HFU ${h.toFixed(1)}%`)}
+      ${lgRow(cssv('--line'), '未用上的峰值', (100 - h).toFixed(1) + '%')}
+      ${lgRow('transparent', '全程 MFU', U.mfuAll.toFixed(1) + '%')}
+      ${clk ? lgRow('transparent', 'SM 频率', (clk / 1000).toFixed(2) + ' GHz', `按实际频率 MFU ≈ ${(m * hw.boost_mhz / clk).toFixed(1)}%`) : ''}</div></div>
+    <div class="foot">峰值 ${hw.tflops} TFLOPS/卡：${esc(hw.name)} bf16 稠密、FP32 累加，按 ${hw.boost_mhz} MHz 加速频率（${esc(hw.src)}）。
+      FLOPs = 6 × ${(fm.n_matmul / 1e6).toFixed(1)}M 矩阵权重 × token，加 ${fm.n_full_attn} 层全注意力的 causal 注意力项；
+      线性注意力的递推部分（约占几个百分点）没算，所以略偏低。HFU 另加每层激活检查点的一次前向重算。</div>`;
+  $('#mfu-grid').hidden = false;
+  const raw = {label: 'MFU · 每步', color: cssv('--raw'), width: 1};
+  const sm = ema(U.mfu, S.smooth), sh = ema(U.hfu, S.smooth);
+  const def = {id: 'mfu', title: 'perf/mfu', height: 170, fmt: v => v.toFixed(1) + '%', end: 2, marks: true, sync: 'train',
+    tipx: (x, i) => S.xmode === 'step' ? `step ${x}` : `step ${V.step[i]} · ${x.toFixed(2)}h`,
+    series: () => [raw, {label: 'MFU', color: BLUE, width: 2}, {label: 'HFU（含重算）', color: PURPLE, width: 1.3, dash: [4, 3]}],
+    data: () => [V.x, U.mfu, sm, sh]};
+  const c = card('#mfu-grid', def);
+  c.set(def.data());
+  c.head(`<b>${fmt.n(lastOf(sm), 1)}%</b><span class="vs">平滑 MFU · HFU ${fmt.n(lastOf(sh), 1)}%</span>`);
+}
+
+function renderTime() {
+  const el = $('#u-time'), T = R && R.timeline;
+  if (!T || T.startup == null) {
+    el.innerHTML = `<div class="util-h"><span>时间去向</span></div><div class="empty-box">${R ? '日志里找不到启动时间' : '等待训练数据…'}</div>`;
+    return;
+  }
+  const save = T.saves.reduce((a, p) => a + p.secs, 0), tot = T.train + save + T.startup;
+  const segs = [[GREEN, '训练步', T.train], [YELLOW, '存档与验证', save], [cssv('--dim'), '启动与其他', T.startup]];
+  const pc = v => (100 * v / tot).toFixed(1) + '%';
+  const done = R.status === 'finished';
+  el.innerHTML = `<div class="util-h"><span>时间去向</span><span class="st">${done ? '全程' : '截至最新一步'} · ${fmt.dur(tot)}</span></div>
+    <div class="util-body">${donut(segs.map(([c, l, v]) => ({v: v / tot, color: c, label: l})), pc(T.train), '在训练')}
+    <div class="lg">${segs.map(([c, l, v]) => lgRow(c, l, fmt.dur(v), pc(v))).join('')}
+      ${T.saves.length ? lgRow('transparent', '存档次数', T.saves.length, `平均 ${Math.round(save / T.saves.length)}s / 次`) : ''}
+      ${!done && R.eta ? lgRow('transparent', '还剩', fmt.dur(R.eta)) : ''}</div></div>
+    <div class="foot">从启动（日志里第一行 torchrun 时间）到最后一次写指标。存档与验证 = 每次存档时训练停下的时间（验证、导出 HF、断点续训存档），
+      由导出目录的文件时间和每步耗时倒推，合计是准的；但验证在导出之前、没有文件时间可对，每次存档的验证会记到前一段，
+      所以有一次验证（约 40 秒）记在了“启动与其他”里。启动与其他含读数据、加载模型、第一次验证，以及中途停机。</div>`;
+}
+
+function renderMem() {
+  const el = $('#u-mem');
+  const row = S.gpu.length ? S.gpu[S.gpu.length - 1] : null;
+  if (!row) {
+    el.innerHTML = `<div class="util-h"><span>显存</span></div><div class="empty-box">等待 GPU 采样…</div>`;
+    return;
+  }
+  const ids = S.gpuIds.length ? S.gpuIds : Object.keys(row.g);
+  const rings = ids.map((g, j) => {
+    const r = row.g[g];
+    if (!r) return '';
+    const [used, total] = [r[1], r[2]], f = used / total;
+    const color = f > 0.92 ? cssv('--bad') : f > 0.8 ? YELLOW : PALETTE[j % PALETTE.length];
+    return `<div>${donut([{v: f, color, label: `已用 ${used.toFixed(1)}G`}], used.toFixed(1) + 'G', `/ ${total}G`, 92, 10)}
+      <div class="cap">GPU ${esc(g)} · 余 ${(total - used).toFixed(1)}G</div></div>`;
+  }).join('');
+  const rm = R && R.mem != null ? R.mem : null;
+  el.innerHTML = `<div class="util-h"><span>显存</span><span class="st">nvidia-smi · ${fmt.clock(row.t, true)}</span></div>
+    <div class="mem-row">${rings}</div>
+    <div class="foot">${rm != null ? `训练进程 rank 0 的 PyTorch 峰值分配 ${rm.toFixed(1)}G；nvidia-smi 读数更高，多出的是 PyTorch 缓存池和 CUDA 上下文。` : ''}
+      超过 80% 标黄，超过 92% 标红。</div>`;
+}
+
 // ---------- chrome ----------
 
 function renderRuns() {
@@ -927,6 +1058,7 @@ function rerenderAll() {
   resetCharts('');
   if (R) { V = buildView(); renderRun(); }
   renderMix();
+  renderUtil();
   renderEvals();
   renderGpu();
 }
@@ -943,7 +1075,7 @@ function init() {
   seg('xmode', S.xmode, v => {
     S.xmode = v;
     localStorage.setItem('le2b.xmode', v);
-    for (const id of ['loss', 'val', 'lr', 'gnorm', 'secs', 'tps', 'mix']) cards[id] && cards[id].destroy();
+    for (const id of ['loss', 'val', 'lr', 'gnorm', 'secs', 'tps', 'mix', 'mfu']) cards[id] && cards[id].destroy();
     if (R) { V = buildView(); renderRun(); }
     renderMix();
   });

@@ -97,8 +97,14 @@
     <div class="sec-h">
       <h2>system</h2>
       <div class="seg" id="gpuwin"><button data-v="3600">1h</button><button data-v="21600">6h</button><button data-v="86400">24h</button></div>
-      <span class="hint">GPU 3–6，每 5 秒采样一次</span>
+      <span class="hint">GPU 3–6，每 5 秒采样一次；时间窗只作用于最下面的曲线</span>
     </div>
+    <div class="util-row">
+      <div class="panel util" id="u-mfu"></div>
+      <div class="panel util" id="u-time"></div>
+      <div class="panel util" id="u-mem"></div>
+    </div>
+    <div class="grid g1" id="mfu-grid"></div>
     <div class="grid" id="gpu-grid"></div>
   </section>
 </main>
