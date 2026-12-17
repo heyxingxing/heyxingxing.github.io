@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>le2b · SFT monitor</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6/dist/uPlot.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <nav id="nav">
+    <a href="#overview" class="on">overview</a>
+    <a href="#training">training</a>
+    <a href="#evals">evals</a>
+    <a href="#samples">samples</a>
+    <a href="#system">system</a>
+  </nav>
+  <div class="top-right">
+    <div class="live" id="live"><span class="dot"></span><span id="live-text">connecting</span></div>
+    <div class="kv"><span class="k">server · beijing</span><span class="v" id="clock">--:--:--</span></div>
+    <button id="theme" class="icon" aria-label="切换主题" title="切换主题">◐</button>
+  </div>
+</header>
+
+<main>
+  <section id="offline" class="panel offline" hidden>
+    <div class="off-t">连不上数据源 <code id="api-show"></code></div>
+    <p>数据来自 sxx106 上的只读服务，只能在校园网内通过 ssh 隧道访问。在这台电脑的终端运行：</p>
+    <pre class="cmd">ssh -N -L 28390:127.0.0.1:28390 sxx106</pre>
+    <p class="muted">Chrome 若询问是否允许这个网站访问本地网络，选允许。浏览器仍然拦截时，直接打开
+      <a href="http://localhost:28390/">http://localhost:28390/</a>，是同一个页面，由服务器提供。</p>
+    <div class="api-row"><input id="api-in" spellcheck="false"><button id="api-set">连接</button></div>
+  </section>
+
+  <div id="runs" class="runs"></div>
+
+  <section id="overview">
+    <div id="runcard" class="panel runcard"></div>
+  </section>
+
+  <section id="training">
+    <div class="sec-h">
+      <h2>training</h2>
+      <div class="seg" id="xmode"><button data-v="step">step</button><button data-v="time">time</button></div>
+      <div class="seg" id="ymode"><button data-v="linear">linear</button><button data-v="log">log</button></div>
+      <label class="smooth">smoothing <input type="range" id="smooth" min="0" max="0.99" step="0.01"><span id="smooth-v" class="mono"></span></label>
+      <span class="hint">竖虚线 = 存档 · 黄底 = 退火段 · 拖选放大，双击还原</span>
+    </div>
+    <div class="grid" id="train-grid"></div>
+  </section>
+
+  <section id="evals">
+    <div class="sec-h">
+      <h2>evals</h2>
+      <span class="hint">快速评测：思考模式、每题采样 1 次；上标是相对 Qwen3.5-0.8B 非思考的差值；BFCL AST 取非 live 与 live 的平均</span>
+    </div>
+    <div class="panel tbl-wrap" id="score-table"></div>
+    <div class="grid g5" id="eval-grid"></div>
+    <div class="sec-sub">健康度 <span class="hint">截断率 / 尾部复读率 / &lt;/think&gt; 写完的比例（%）</span></div>
+    <div class="panel tbl-wrap" id="health-table"></div>
+  </section>
+
+  <section id="samples">
+    <div class="sec-h">
+      <h2>samples</h2>
+      <select id="s-ckpt"></select>
+      <div class="seg" id="s-bench">
+        <button data-v="gsm8k">GSM8K</button><button data-v="math500">MATH-500</button><button data-v="humaneval_plus">HE+</button><button data-v="ifeval">IFEval</button>
+      </div>
+      <div class="seg" id="s-filter">
+        <button data-v="all">全部</button><button data-v="wrong">答错</button><button data-v="right">答对</button><button data-v="trunc">截断</button><button data-v="loop">复读</button>
+      </div>
+      <button id="s-more">换一批</button>
+      <span class="hint" id="sample-meta"></span>
+    </div>
+    <div id="sample-list"></div>
+  </section>
+
+  <section id="system">
+    <div class="sec-h">
+      <h2>system</h2>
+      <div class="seg" id="gpuwin"><button data-v="3600">1h</button><button data-v="21600">6h</button><button data-v="86400">24h</button></div>
+      <span class="hint">GPU 3–6，每 5 秒采样一次</span>
+    </div>
+    <div class="grid" id="gpu-grid"></div>
+  </section>
+</main>
+
+<footer>
+  <span>le2b · stage 1 SFT</span>
+  <span>只读 · 数据经 ssh 隧道实时读取，页面不存任何训练数据</span>
+  <span id="foot-api"></span>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6/dist/uPlot.iife.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
