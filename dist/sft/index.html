@@ -13,6 +13,7 @@
   <nav id="nav">
     <a href="#overview" class="on">overview</a>
     <a href="#training">training</a>
+    <a href="#mix">mix</a>
     <a href="#evals">evals</a>
     <a href="#samples">samples</a>
     <a href="#system">system</a>
@@ -49,6 +50,20 @@
       <span class="hint">竖虚线 = 存档 · 黄底 = 退火段 · 拖选放大，双击还原</span>
     </div>
     <div class="grid" id="train-grid"></div>
+  </section>
+
+  <section id="mix">
+    <div class="sec-h">
+      <h2>batch mix</h2>
+      <div class="seg" id="mix-metric"><button data-v="tok">token</button><button data-v="loss">loss token</button><button data-v="n">样本数</button></div>
+      <div class="seg" id="mix-level"><button data-v="domain">领域</button><button data-v="source">数据源</button></div>
+      <div class="seg" id="mix-win"><button data-v="1">每步</button><button data-v="20">20 步均值</button><button data-v="100">100 步均值</button></div>
+      <span class="hint" id="mix-hint"></span>
+    </div>
+    <div class="mix-row">
+      <div class="grid g1" id="mix-grid"></div>
+      <div class="panel mix-step" id="mix-step"></div>
+    </div>
   </section>
 
   <section id="evals">

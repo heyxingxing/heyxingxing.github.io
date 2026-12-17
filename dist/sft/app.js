@@ -36,6 +36,8 @@ const S = {
   xmode: localStorage.getItem('le2b.xmode') || 'step', ylog: localStorage.getItem('le2b.ylog') === '1',
   online: null, okAt: 0, skew: 0,
   sample: {ckpt: null, bench: 'gsm8k', filter: 'all', seed: 1},
+  mixMetric: localStorage.getItem('le2b.mixmetric') || 'tok', mixLevel: localStorage.getItem('le2b.mixlevel') || 'domain',
+  mixWin: +localStorage.getItem('le2b.mixwin') || 1, mixIdx: null,
 };
 let R = null;  // run payload from the server; train columns accumulate across polls
 let V = null;  // chart view of R: one row per step, x values for the current axis mode
@@ -163,6 +165,7 @@ async function refresh() {
   try {
     if (!S.runs.length || Date.now() - S.runsAt > 30000) await loadRuns();
     await loadRun();
+    await loadMix();
     await loadEvals(false);
     await loadGpu();
     setOnline(true);
@@ -262,12 +265,13 @@ class Card {
       ...this.size(),
       padding: [10, cfg.end ? 62 : 14, 0, 0],
       legend: {show: false},
-      cursor: {sync: cfg.sync ? {key: cfg.sync} : undefined, points: {size: 6, width: 1.5}, drag: {x: true, y: false},
-               focus: {prox: 30}},
+      cursor: {sync: cfg.sync ? {key: cfg.sync} : undefined, points: {show: !cfg.bands, size: 6, width: 1.5}, drag: {x: true, y: false},
+               focus: {prox: cfg.bands ? -1 : 30}},  // focus would dim all but one layer of a stack
       scales: {x: {time: !!cfg.time}, y},
       axes: [{...axis, values: xvals}, {...axis, size: 50, values: (u, vs) => vs.map(cfg.tick || numTick)}],
-      series: [{}, ...this.series.map(s => ({label: s.label, stroke: s.color, width: s.width ?? 1.5, dash: s.dash,
+      series: [{}, ...this.series.map(s => ({label: s.label, stroke: s.color, width: s.width ?? 1.5, dash: s.dash, fill: s.fill,
         spanGaps: !!s.span, points: {show: !!s.points, size: 5, fill: s.color, stroke: s.color}}))],
+      bands: cfg.bands ? cfg.bands() : undefined,
       hooks: {
         draw: [u => self.draw(u)],
         setCursor: [u => self.tip(u)],
@@ -290,11 +294,13 @@ class Card {
     if (c.hline) drawHLine(u, ...c.hline);
     if (c.refs) for (const [v, label] of c.refs()) drawHLine(u, v, label, true);
     if (c.end) drawEnd(u, c.end, c.fmt || numTick, this.series[c.end - 1].color);
+    if (c.drawx) c.drawx(u);
   }
 
   tip(u) {
     const i = u.cursor.idx, el = this.tipEl;
-    if (!el) return;
+    if (this.cfg.onCursor) this.cfg.onCursor(i);
+    if (!el || this.cfg.notip) return;
     if (i == null || !this.hover) { el.style.display = 'none'; return; }
     const c = this.cfg, f = c.fmt || numTick;
     let rows = '';
@@ -452,6 +458,7 @@ function trainDefs() {
 
 function renderRun() {
   renderRunCard();
+  mixTick();
   if (!V) return;
   for (const d of trainDefs()) {
     const c = card('#train-grid', d);
@@ -504,6 +511,211 @@ function renderRunCard() {
 }
 
 // ---------- evals ----------
+
+// ---------- batch mix ----------
+
+let M = null;  // per-step task mix of the selected run (/api/mix), fetched once per run
+const DOM_ORDER = ['tool', 'math', 'code', 'general', 'if'];  // stack order, top first
+const MIX_KEYS = {domain: {tok: 'tok', loss: 'loss', n: 'n'}, source: {tok: 'src_tok', loss: 'src_loss', n: 'src_n'}};
+
+async function loadMix() {
+  if (!S.run || (M && M.run === S.run)) return;
+  const run = S.run;
+  let d;
+  try {
+    d = await api(`/api/mix?run=${enc(run)}`);
+  } catch (e) {
+    if (!String(e.message).includes('404')) throw e;
+    d = {run, missing: true};
+  }
+  if (run !== S.run) return;
+  M = d;
+  M.run = run;
+  if (!M.missing) mixPrep();
+  renderMix();
+}
+
+function rgba(hex, a, toward = null, t = 0) {
+  const p = h => [16, 8, 0].map(s => (parseInt(h.slice(1), 16) >> s) & 255);
+  const c = p(hex), b = toward ? p(toward) : c;
+  return `rgba(${c.map((x, i) => Math.round(x * (1 - t) + b[i] * t)).join(',')},${a})`;
+}
+
+// Stack layers for the current level, top first; a source is drawn as a shade of its domain's color.
+function mixGroups() {
+  const dz = Object.fromEntries(DOMAINS.map(([d, c, zh]) => [d, {c, zh}]));
+  const doms = DOM_ORDER.filter(d => M.domains.includes(d)).concat(M.domains.filter(d => !DOM_ORDER.includes(d)));
+  const K = MIX_KEYS[S.mixLevel], bg = cssv('--bg');
+  const vals = x => ({tok: M[K.tok][x], loss: M[K.loss] ? M[K.loss][x] : null, n: M[K.n][x]});
+  if (S.mixLevel === 'domain')
+    return doms.map(d => ({key: d, label: dz[d] ? dz[d].zh : d, color: rgba(dz[d] ? dz[d].c : '#888888', 1),
+      fill: rgba(dz[d] ? dz[d].c : '#888888', 0.85), vals: vals(d)}));
+  const out = [];
+  for (const d of doms) {
+    const srcs = M.sources.filter(x => M.src_domain[x] === d).sort((a, b) => M.tok_total[b] - M.tok_total[a]);
+    srcs.forEach((x, j) => {
+      const t = srcs.length > 1 ? 0.45 * j / (srcs.length - 1) : 0, base = dz[d] ? dz[d].c : '#888888';
+      out.push({key: x, label: x, domain: d, color: rgba(base, 1, bg, t), fill: rgba(base, 0.88, bg, t), vals: vals(x)});
+    });
+  }
+  return out;
+}
+
+// Per-source token totals (for ordering) and, per phase, each layer's share of the phase.
+function mixPrep() {
+  M.tok_total = {};
+  for (const x of M.sources) M.tok_total[x] = M.src_tok[x].reduce((a, b) => a + b, 0);
+}
+
+function mixPhase(i) { return i < M.n_main ? [0, M.n_main] : [M.n_main, M.steps]; }
+
+function mixPhaseAvg(groups, key, i) {
+  const [a, b] = mixPhase(i), sums = groups.map(g => { let s = 0; for (let k = a; k < b; k++) s += g.vals[key][k]; return s; });
+  const tot = sums.reduce((x, y) => x + y, 0);
+  return sums.map(s => tot ? 100 * s / tot : 0);
+}
+
+// Share of each layer per step (window = centered moving sum inside the step's phase), stacked from the bottom.
+function mixData(groups) {
+  const N = M.steps, w = S.mixWin, key = groups[0] && groups[0].vals[S.mixMetric] ? S.mixMetric : 'tok';
+  const P = groups.map(g => { const p = new Float64Array(N + 1); for (let i = 0; i < N; i++) p[i + 1] = p[i] + g.vals[key][i]; return p; });
+  const share = groups.map(() => new Array(N));
+  for (let i = 0; i < N; i++) {
+    const [a, b] = mixPhase(i), lo = Math.max(a, i - (w >> 1)), hi = Math.min(b, lo + w);
+    let tot = 0;
+    for (const p of P) tot += p[hi] - p[lo];
+    P.forEach((p, j) => { share[j][i] = tot ? 100 * (p[hi] - p[lo]) / tot : 0; });
+  }
+  const cum = new Array(groups.length);
+  let acc = new Array(N).fill(0);
+  for (let j = groups.length - 1; j >= 0; j--) cum[j] = acc = acc.map((v, i) => v + share[j][i]);
+  return [Array.from({length: N}, (_, i) => i + 1), ...cum];
+}
+
+// Last step the model has trained on (all of them once the run is finished).
+function mixCur() {
+  if (!M || !R || R.name !== M.run) return 0;
+  if (R.status === 'finished') return M.steps;
+  return V && V.step.length ? V.step[V.step.length - 1] : 0;
+}
+
+function canvasLabel(ctx, text, x, y, k) {
+  const w = ctx.measureText(text).width;
+  ctx.fillStyle = cssv('--panel');
+  ctx.globalAlpha = 0.85;
+  ctx.fillRect(x - 3 * k, y - 10 * k, w + 6 * k, 14 * k);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = cssv('--text');
+  ctx.fillText(text, x, y);
+}
+
+function drawMix(u) {
+  if (!M || M.missing) return;
+  const {left, top, width, height} = u.bbox, k = devicePixelRatio || 1, ctx = u.ctx, right = left + width;
+  const line = (x, dash) => {
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, top + height);
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.font = `${10 * k}px ${MONO}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.lineWidth = k;
+  ctx.strokeStyle = cssv('--text');
+  const cur = mixCur();
+  if (cur < M.steps) {  // steps not trained yet: dimmed
+    const x = Math.max(left, Math.round(u.valToPos(cur + 0.5, 'x', true)) + 0.5);
+    if (x < right) {
+      ctx.fillStyle = cssv('--bg');
+      ctx.globalAlpha = 0.6;
+      ctx.fillRect(x, top, right - x, height);
+      ctx.globalAlpha = 1;
+      line(x, []);
+      canvasLabel(ctx, `step ${cur} · 当前`, x + 5 * k, top + 13 * k, k);
+    }
+  }
+  if (M.n_main < M.steps) {
+    const x = Math.round(u.valToPos(M.n_main + 0.5, 'x', true)) + 0.5;
+    if (x > left && x < right) {
+      line(x, [4 * k, 3 * k]);
+      canvasLabel(ctx, 'anneal', x + 5 * k, top + height - 6 * k, k);
+    }
+  }
+  ctx.restore();
+}
+
+function mixDef(groups) {
+  const unit = {tok: 'token', loss: 'loss token', n: '样本数'}[S.mixMetric];
+  return {
+    id: 'mix', title: `batch/${S.mixMetric === 'n' ? 'samples' : S.mixMetric === 'loss' ? 'loss_tokens' : 'tokens'}_share`,
+    height: 320, yrange: [0, 100], tick: v => v + '%', xstep: true, notip: true,
+    sync: S.xmode === 'step' ? 'train' : undefined,
+    series: () => groups.map((g, j) => ({label: g.label, color: g.color, width: 0.6, fill: j === groups.length - 1 ? g.fill : undefined})),
+    bands: () => groups.slice(0, -1).map((g, j) => ({series: [j + 1, j + 2], fill: g.fill})),
+    drawx: drawMix,
+    onCursor: i => { S.mixIdx = i; renderMixStep(); },
+    head: () => S.mixLevel === 'domain'
+      ? '<span class="legend">' + groups.map(g => `<span><i class="swatch" style="background:${g.color}"></i>${esc(g.label)}</span>`).join('') + '</span>'
+      : `<span class="vs">按${unit}计 · ${groups.length} 个数据源，同色系 = 同领域，深→浅按总量排序</span>`,
+  };
+}
+
+function renderMix() {
+  const hint = $('#mix-hint');
+  if (!M || M.run !== S.run || M.missing) {
+    if (cards.mix) cards.mix.destroy();
+    $('#mix-grid').hidden = true;
+    hint.textContent = '';
+    $('#mix-step').innerHTML = `<div class="empty-box">${M && M.missing
+      ? '这个 run 还没有 batch mix 数据：在服务器上运行 scripts/monitor/batch_mix.py &lt;run 目录&gt;' : '加载中…'}</div>`;
+    return;
+  }
+  $('#mix-grid').hidden = false;
+  hint.textContent = `每步 ${M.rows_per_step} 行 × ${M.row_len / 1024}K token；按训练器的打包顺序离线重算，已与日志逐步核对。`
+    + (S.xmode === 'step' ? '悬停 loss 等训练曲线，右侧同步显示那一步' : '切到 step 轴后可与训练曲线联动');
+  const groups = mixGroups();
+  if (S.mixMetric === 'loss' && !groups[0].vals.loss) S.mixMetric = 'tok';
+  const def = mixDef(groups), c = card('#mix-grid', def);
+  $('.card-t', c.el).textContent = def.title;
+  M.groups = groups;
+  c.set(mixData(groups));
+  c.head(def.head());
+  renderMixStep();
+}
+
+function mixTick() {
+  if (!M || M.missing || M.run !== S.run) return;
+  if (cards.mix && cards.mix.u) cards.mix.u.redraw(false, false);
+  if (S.mixIdx == null) renderMixStep();
+}
+
+function renderMixStep() {
+  const el = $('#mix-step');
+  if (!M || M.missing || !M.groups) return;
+  const cur = mixCur(), i = S.mixIdx != null ? S.mixIdx : Math.max(0, Math.min(cur, M.steps) - 1), s = i + 1;
+  const G = M.groups, pick = key => G.map(g => g.vals[key] ? g.vals[key][i] : 0);
+  const tok = pick('tok'), los = pick('loss'), n = pick('n');
+  const sum = a => a.reduce((x, y) => x + y, 0), T = sum(tok), LT = sum(los), NT = sum(n);
+  const avg = mixPhaseAvg(G, 'tok', i), phase = i < M.n_main ? 'main' : 'anneal';
+  const vi = V && R && R.name === M.run ? V.idx.get(s) : null, loss = vi != null ? V.loss[vi] : null;
+  const st = s <= cur ? (loss != null ? `已训练 · loss <b>${fmt.loss(loss)}</b>` : '已训练') : s === cur + 1 ? '下一步' : '未训练（计划）';
+  const pct = (a, t) => t ? 100 * a / t : 0;
+  const bar = (a, t) => '<div class="ms-bar">' + G.map((g, j) => a[j] ? `<i style="width:${pct(a[j], t)}%;background:${g.color}" title="${esc(g.label)} ${pct(a[j], t).toFixed(1)}%"></i>` : '').join('') + '</div>';
+  const rows = G.map((g, j) => ({g, j})).filter(r => S.mixLevel === 'domain' || n[r.j] > 0).map(({g, j}) => {
+    const p = pct(tok[j], T), d = p - avg[j];
+    return `<tr><td><i class="swatch" style="background:${g.color}"></i>${esc(g.label)}</td><td>${n[j]}</td><td>${fmt.big(tok[j])}</td>`
+      + `<td>${p.toFixed(1)}<sup>${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}</sup></td><td>${pct(los[j], LT).toFixed(1)}</td></tr>`;
+  }).join('');
+  el.innerHTML = `<div class="ms-h"><span>step ${s} <span class="st">/ ${M.steps} · ${phase}</span></span><span class="st">${st}</span></div>
+    <div class="ms-sub">${NT} 条样本 · ${fmt.big(T)} token · 填充 ${(100 * T / (M.rows_per_step * M.row_len)).toFixed(1)}% · loss ${fmt.big(LT)}</div>
+    ${bar(tok, T)}<div class="ms-cap">token 占比</div>${bar(los, LT)}<div class="ms-cap">loss token 占比（决定梯度里各任务的权重）</div>
+    <table class="tbl"><thead><tr><th>${S.mixLevel === 'domain' ? '领域' : '数据源'}</th><th>样本</th><th>token</th><th>token %</th><th>loss %</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <div class="foot">上标 = 本步 token 占比减去 ${phase} 阶段的平均占比。${S.mixIdx == null ? '悬停图表看任意一步' : ''}</div>`;
+}
 
 function avgScore(sc) {
   const v = BENCHES.map(([b]) => sc[b] && sc[b].acc);
@@ -669,7 +881,8 @@ function selectRun(name) {
   if (!name || name === S.run) return;
   S.run = name;
   localStorage.setItem('le2b.run', name);
-  R = V = null;
+  R = V = M = null;
+  S.mixIdx = null;
   S.evals = null;
   S.evalsRun = null;
   S.sample.ckpt = null;
@@ -678,6 +891,7 @@ function selectRun(name) {
   for (const id of Object.keys(cards)) if (id.startsWith('ev_')) { cards[id].el.remove(); delete cards[id]; }
   renderRuns();
   renderRunCard();
+  renderMix();
   refresh();
 }
 
@@ -712,6 +926,7 @@ function seg(id, value, onPick) {
 function rerenderAll() {
   resetCharts('');
   if (R) { V = buildView(); renderRun(); }
+  renderMix();
   renderEvals();
   renderGpu();
 }
@@ -728,10 +943,20 @@ function init() {
   seg('xmode', S.xmode, v => {
     S.xmode = v;
     localStorage.setItem('le2b.xmode', v);
-    for (const id of ['loss', 'val', 'lr', 'gnorm', 'secs', 'tps']) cards[id] && cards[id].destroy();
+    for (const id of ['loss', 'val', 'lr', 'gnorm', 'secs', 'tps', 'mix']) cards[id] && cards[id].destroy();
     if (R) { V = buildView(); renderRun(); }
+    renderMix();
   });
   seg('ymode', S.ylog ? 'log' : 'linear', v => { S.ylog = v === 'log'; localStorage.setItem('le2b.ylog', S.ylog ? '1' : '0'); rerenderAll(); });
+  const mixSeg = (id, key, store) => seg(id, S[key], v => {
+    S[key] = key === 'mixWin' ? +v : v;
+    localStorage.setItem(store, v);
+    cards.mix && cards.mix.destroy();
+    renderMix();
+  });
+  mixSeg('mix-metric', 'mixMetric', 'le2b.mixmetric');
+  mixSeg('mix-level', 'mixLevel', 'le2b.mixlevel');
+  mixSeg('mix-win', 'mixWin', 'le2b.mixwin');
   seg('gpuwin', S.gpuWin, v => { S.gpuWin = +v; localStorage.setItem('le2b.gpuwin', v); resetCharts('gpu_'); renderGpu(); });
   seg('s-bench', S.sample.bench, v => { S.sample.bench = v; loadSamples(); });
   seg('s-filter', S.sample.filter, v => { S.sample.filter = v; loadSamples(); });
