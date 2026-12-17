@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>FWF · 训练监控</title>
+<link rel="stylesheet" href="monitor.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">fwf<span class="dim">/</span>monitor</div>
+  <nav>
+    <a href="#overview">概览</a><a href="#metrics">曲线</a><a href="#eval">评测</a><a href="#feed">轨迹流</a><a href="#data">数据</a>
+  </nav>
+  <div class="stats">
+    <div class="stat"><span class="k">老师 API</span><span class="v" id="cost-cny">-</span></div>
+    <div class="stat"><span class="k">GPU 卡时</span><span class="v" id="cost-gpu">-</span></div>
+    <div class="stat"><span class="k">北京</span><span class="v" id="clock">-</span></div>
+    <div class="stat"><span class="k">数据</span><span class="v" id="fresh">-</span></div>
+    <button id="theme" title="切换明暗">◐</button>
+  </div>
+</header>
+
+<main>
+  <div id="banner" class="banner" hidden></div>
+
+  <section id="overview">
+    <h2>概览 <span class="sub">训练运行与评测通道</span></h2>
+    <div id="runs" class="cards"></div>
+    <div id="lanes" class="cards lanes"></div>
+  </section>
+
+  <section id="metrics">
+    <h2>曲线 <span class="sub">仿 wandb：切换横轴、刻度、平滑；悬停看数值</span></h2>
+    <div class="controls">
+      <div class="seg" data-ctl="x"><button data-v="step" class="on">step</button><button data-v="time">时间</button></div>
+      <div class="seg" data-ctl="scale"><button data-v="linear" class="on">linear</button><button data-v="log">log</button></div>
+      <label class="smooth">平滑 <input id="smooth" type="range" min="0" max="0.99" step="0.01" value="0.6"><span id="smooth-v">0.60</span></label>
+      <div id="legend" class="legend"></div>
+    </div>
+    <div id="grid" class="grid"></div>
+    <h3>硬件 <span class="sub">每分钟一个点；横轴固定为时间</span></h3>
+    <div id="grid-sys" class="grid"></div>
+  </section>
+
+  <section id="eval">
+    <h2>评测 <span class="sub">随检查点变化、和基线比、分层</span></h2>
+    <div id="eval-table"></div>
+    <div class="two">
+      <div class="panel"><div class="ptitle">val：平衡准确率随训练步数 <span class="dim">（step 0 = 没训过的底座）</span></div><div id="ckpt-chart"></div></div>
+      <div class="panel"><div class="ptitle">和基线比 <span class="dim">（准确率；论文数字口径不同，虚线框标出）</span></div><div id="baselines"></div></div>
+    </div>
+    <div class="panel">
+      <div class="ptitle">分层
+        <select id="strata-set"></select>
+        <div class="seg" data-ctl="strata"><button data-v="generator" class="on">生成器</button><button data-v="duration">时长</button><button data-v="fps">帧率</button><button data-v="dataset">来源</button></div>
+      </div>
+      <div id="strata"></div>
+    </div>
+    <div id="official"></div>
+  </section>
+
+  <section id="feed">
+    <h2>轨迹流 <span class="sub">每跑完一条视频出一行；点开看完整推理</span></h2>
+    <div class="controls">
+      <select id="feed-set"><option value="">全部集合</option></select>
+      <select id="feed-model"><option value="">全部模型</option></select>
+      <div class="seg" data-ctl="outcome"><button data-v="" class="on">全部</button><button data-v="right">判对</button><button data-v="wrong">判错</button><button data-v="none">无结论</button></div>
+      <span id="feed-count" class="dim"></span>
+    </div>
+    <div id="feed-list" class="feed"></div>
+  </section>
+
+  <section id="data">
+    <h2>训练数据 <span class="sub">SFT v1 用到的老师轨迹</span></h2>
+    <div id="data-cards" class="cards"></div>
+    <div class="two">
+      <div class="panel"><div class="ptitle">来源 · 生成器 <span class="dim">（条数，红 = 假，蓝 = 真）</span></div><div id="data-sources"></div></div>
+      <div>
+        <div class="panel"><div class="ptitle">每条轨迹的工具调用次数</div><div id="data-calls"></div></div>
+        <div class="panel"><div class="ptitle">每条轨迹的估计长度（token）</div><div id="data-tokens"></div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ptitle">抽查
+        <select id="ds-split"><option value="">train + val</option><option value="train">train</option><option value="val">val</option></select>
+        <select id="ds-label"><option value="">真 + 假</option><option value="fake">假</option><option value="real">真</option></select>
+        <input id="ds-q" placeholder="筛选来源 / 生成器">
+        <span id="ds-count" class="dim"></span>
+      </div>
+      <div id="ds-list" class="feed"></div>
+      <div id="ds-more"></div>
+    </div>
+  </section>
+  <footer>数据每分钟从训练服务器采集，页面每 2 分钟刷新。轨迹只放文字，不放视频帧。时间为北京时间。</footer>
+</main>
+
+<aside id="drawer" hidden>
+  <div class="dhead"><div id="dtitle"></div><button id="dclose">关闭</button></div>
+  <div id="dbody"></div>
+</aside>
+<div id="tip" class="tip" hidden></div>
+<script src="monitor.js"></script>
+</body>
+</html>
