@@ -703,7 +703,7 @@ function init() {
   $("#dclose").onclick = () => { $("#drawer").hidden = true; };
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#drawer").hidden = true; });
   let timer = null;
-  addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => { renderMetrics(); renderEval(); }, 200); });
+  addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => { if (S.summary) { renderMetrics(); renderEval(); } }, 200); });
   setInterval(tickClock, 1000);
   poll();
   loadData();
