@@ -45,11 +45,20 @@
   </section>
 
   <section id="eval">
-    <h2>评测 <span class="sub">随检查点变化、和基线比、分层</span></h2>
-    <div id="eval-table"></div>
+    <h2>评测 <span class="sub">底座和各检查点在每个集合上的表现</span></h2>
+    <div class="panel">
+      <div class="ptitle">
+        <div class="seg" data-ctl="metric"><button data-v="ba" class="on">平衡准确率</button><button data-v="real">真片召回</button><button data-v="fake">假片召回</button><button data-v="nv">无结论率</button><button data-v="calls">工具调用</button><button data-v="sec">用时</button></div>
+        <span id="eval-legend" class="legend"></span>
+      </div>
+      <div id="eval-bars" class="bars"></div>
+      <div id="eval-table"></div>
+      <div id="eval-note" class="note"></div>
+      <details class="recipe"><summary>各集合是什么</summary><div id="eval-about"></div></details>
+    </div>
     <div class="two">
-      <div class="panel"><div class="ptitle">val：平衡准确率随训练步数 <span class="dim">（step 0 = 没训过的底座）</span></div><div id="ckpt-chart"></div></div>
-      <div class="panel"><div class="ptitle">和基线比 <span class="dim">（准确率；论文数字口径不同，虚线框标出）</span></div><div id="baselines"></div></div>
+      <div class="panel"><div class="ptitle">val：三项指标随训练步数 <span class="dim">（step 0 = 没训过的底座）</span><span id="ckpt-legend" class="legend"></span></div><div id="ckpt-chart"></div></div>
+      <div class="panel"><div class="ptitle">和基线比 <span class="dim">（平衡准确率；MintVid 用官方宏平均；虚线框 = 论文自报，口径不同）</span></div><div id="baselines"></div></div>
     </div>
     <div class="panel">
       <div class="ptitle">分层

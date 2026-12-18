@@ -1,7 +1,7 @@
 :root {
   --bg: #0b0b0d; --panel: #121216; --panel2: #17171c; --line: #26262d; --text: #dcdce0; --dim: #7d7d88;
   --accent: #f97316; --blue: #3b82f6; --red: #ef4444; --green: #22c55e; --violet: #a78bfa; --gray: #9ca3af;
-  --fake: #ef4444; --real: #3b82f6; --grid: #1e1e24;
+  --fake: #ef4444; --real: #3b82f6; --grid: #1e1e24; --teal: #14b8a6;
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
 }
 [data-theme="light"] {
@@ -95,6 +95,29 @@ table.t td.num { text-align: right; }
 table.t tr.set td { color: var(--dim); padding-top: 12px; border-bottom: none; }
 .mini { display: inline-block; width: 70px; height: 6px; background: var(--panel2); border-radius: 3px; vertical-align: middle; overflow: hidden; margin-left: 6px; }
 .mini > i { display: block; height: 100%; }
+
+.bars svg { display: block; width: 100%; height: 220px; }
+.bars text { fill: var(--dim); font: 11px var(--mono); }
+.bars text.bv, .bars text.bl { fill: var(--text); }
+.bars .gridline { stroke: var(--grid); }
+.bars .axis { stroke: var(--line); }
+#eval-table { overflow-x: auto; }
+table.t.paper { margin-top: 10px; font-size: 13px; }
+table.t.paper th.num { text-align: right; }
+table.t.paper.cols { table-layout: fixed; }
+table.t.paper.cols th.num, table.t.paper.cols td.num { text-align: center; }
+table.t.paper td.best { font-weight: 600; }
+table.t.paper sub { font-size: 10px; vertical-align: baseline; margin-left: 4px; color: var(--dim); font-weight: 400; }
+table.t.paper sub.up { color: var(--green); }
+table.t.paper sub.dn { color: var(--red); }
+table.t.paper .prog { font-size: 10px; color: var(--dim); margin-left: 6px; }
+.note { color: var(--dim); font-size: 12px; margin-top: 8px; }
+#eval-about div { margin: 3px 0; }
+.ptitle .legend { margin-left: auto; color: var(--dim); }
+.legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.legend .ln { display: inline-block; width: 16px; border-top: 2px solid; margin-right: 5px; vertical-align: 3px; }
+.legend .ln.dash { border-top-style: dashed; }
+.chart .mark { stroke: var(--accent); stroke-dasharray: 3 3; opacity: .7; }
 
 .hbar { display: grid; grid-template-columns: 190px 1fr 64px; align-items: center; gap: 8px; margin: 3px 0; font-size: 12px; }
 .hbar .lab { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

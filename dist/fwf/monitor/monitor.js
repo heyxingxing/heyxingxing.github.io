@@ -8,7 +8,7 @@ const LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) || new URLSea
 const POLL_MS = LOCAL ? 30000 : 120000;
 const MODEL_COLORS = { base: "#9ca3af", ckpt100: "#a78bfa", ckpt196: "#f97316" };
 const RUN_COLORS = ["#f97316", "#3b82f6", "#22c55e", "#a78bfa", "#eab308", "#ec4899"];
-const S = { summary: null, data: null, x: "step", scale: "linear", smooth: 0.6, hidden: new Set(), strata: "generator",
+const S = { summary: null, data: null, x: "step", scale: "linear", smooth: 0.6, hidden: new Set(), strata: "generator", metric: "ba",
   strataSet: null, outcome: "", seen: null, dsLimit: 60, error: null };
 
 const $ = (sel) => document.querySelector(sel);
@@ -148,6 +148,8 @@ function lineChart(el, spec) {
   const yt = log ? (() => { const t = []; for (let e = Math.floor(Y0); e <= Math.ceil(Y1); e++) [1, 2, 5].forEach((m) => { const v = m * Math.pow(10, e); if (v >= y0 && v <= y1) t.push(v); }); return t; })()
     : niceTicks(y0, y1, 4);
   yt.forEach((v) => { svg += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${py(v)}" y2="${py(v)}"/><text x="${L - 6}" y="${py(v) + 3}" text-anchor="end">${fmtTick(v)}</text>`; });
+  if (spec.mark) svg += `<line class="mark" x1="${px(spec.mark.x)}" x2="${px(spec.mark.x)}" y1="${T}" y2="${H - B}"/>` +
+    `<text x="${px(spec.mark.x) - 4}" y="${T + 10}" text-anchor="end">${esc(spec.mark.label)}</text>`;
   const xt = spec.time ? niceTimeTicks(x0, x1) : niceTicks(x0, x1, 5);
   xt.forEach((v) => {
     const label = spec.time ? (x1 - x0 > 86400 ? bjShort(v) : BJ_HM.format(new Date(v * 1000))) : fmtTick(v);
@@ -335,62 +337,147 @@ function renderMetrics() {
 function mini(r, color) {
   return r == null ? "" : `<span class="mini"><i style="width:${(r * 100).toFixed(0)}%;background:${color}"></i></span>`;
 }
-function renderEval() {
-  const sets = S.summary.eval.sets;
-  let html = `<table class="t"><tr><th>集合 · 模型</th><th>状态</th><th class="num">完成</th><th class="num">平衡准确率</th><th class="num">准确率</th>
-    <th>真片召回</th><th>假片召回</th><th class="num">无结论</th><th class="num">工具调用</th><th class="num">中位用时</th><th class="num">官方口径</th></tr>`;
-  sets.forEach((set) => {
-    html += `<tr class="set"><td colspan="11">${esc(set.name)} · ${set.n} 条（假 ${set.fake} / 真 ${set.real}）— ${esc(set.about || "")}</td></tr>`;
-    set.models.forEach((m) => {
-      const rr = ratio(m.real), fr = ratio(m.fake);
-      html += `<tr><td><span class="dot" style="background:${modelColor(m.model)}"></span>${esc(m.name)}</td>
-        <td><span class="pill ${m.status === "running" ? "running" : ""}">${esc({ running: "评测中", paused: "暂停", done: "完成", waiting: "排队" }[m.status] || m.status)}</span></td>
-        <td class="num">${m.done}/${m.total}</td><td class="num">${pct(m.ba)}</td><td class="num">${pct(m.acc)}</td>
-        <td>${m.real ? `${m.real[0]}/${m.real[1]}` : "-"}${mini(rr, "var(--real)")}</td>
-        <td>${m.fake ? `${m.fake[0]}/${m.fake[1]}` : "-"}${mini(fr, "var(--fake)")}</td>
-        <td class="num">${m.no_verdict ?? "-"}</td><td class="num">${m.calls_mean ?? "-"}</td><td class="num">${m.sec_median ? m.sec_median.toFixed(0) + "s" : "-"}</td>
-        <td class="num">${m.official && m.official.macro != null ? pct(m.official.macro) + " 宏平均" : ""}</td></tr>`;
+// better: 1 = higher is better, -1 = lower is better, 0 = neither (deltas stay neutral)
+const METRICS = {
+  ba: { get: (m) => m.ba, pct: true, better: 1, note: "平衡准确率 = (真片召回 + 假片召回) / 2，不受真假比例影响；没给结论的算错。" },
+  real: { get: (m) => ratio(m.real), pct: true, better: 1, note: "真片召回 = 真视频里判成真的比例。" },
+  fake: { get: (m) => ratio(m.fake), pct: true, better: 1, note: "假片召回 = 假视频里判成假的比例。" },
+  nv: { get: (m) => (m.done ? (m.no_verdict || 0) / m.done : null), pct: true, better: -1, note: "无结论率 = 没给出真/假判断的比例，越低越好，所以下降标绿。" },
+  calls: { get: (m) => m.calls_mean, digits: 2, unit: "次", better: 0, note: "每条视频平均调用几次工具。" },
+  sec: { get: (m) => m.sec_median, digits: 0, unit: "秒", better: 0, note: "每条视频用时的中位数。" },
+};
+const metricFmt = (M) => (v) => (v == null ? "—" : M.pct ? (v * 100).toFixed(1) : v.toFixed(M.digits));
+function barChart(el, spec) {
+  if (!spec.groups.length) { el.innerHTML = `<div class="empty">还没有数据</div>`; return; }
+  const W = Math.max(320, el.clientWidth), H = 220, L = spec.left || 44, R = 0, T = 18, B = 24;
+  const vals = spec.groups.flatMap((g) => g.bars.map((b) => b.v)).filter((v) => v != null);
+  const top = spec.max || Math.max(...vals, 0) * 1.15 || 1;
+  const py = (v) => T + (1 - v / top) * (H - T - B);
+  const gw = (W - L - R) / spec.groups.length, n = Math.max(1, ...spec.groups.map((g) => g.bars.length)), gap = 4;
+  const bw = Math.min(44, (gw * 0.7 - gap * (n - 1)) / n);
+  let svg = `<svg viewBox="0 0 ${W} ${H}">`;
+  niceTicks(0, top, 4).forEach((v) => {
+    svg += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${py(v)}" y2="${py(v)}"/><text x="${L - 6}" y="${py(v) + 3}" text-anchor="end">${spec.tick(v)}</text>`;
+  });
+  spec.groups.forEach((g, i) => {
+    const cx = L + gw * (i + 0.5), x0 = cx - (g.bars.length * bw + (g.bars.length - 1) * gap) / 2;
+    g.bars.forEach((b, j) => {
+      if (b.v == null) return;
+      const x = x0 + j * (bw + gap), y = py(b.v);
+      svg += `<rect x="${x}" y="${y}" width="${bw}" height="${Math.max(0, py(0) - y)}" rx="2" fill="${b.color}" opacity="${b.partial ? 0.5 : 1}"><title>${esc(b.tip)}</title></rect>`;
+      svg += `<text class="bv" x="${x + bw / 2}" y="${y - 5}" text-anchor="middle">${spec.fmt(b.v)}</text>`;
     });
+    svg += `<text class="bl" x="${cx}" y="${H - 6}" text-anchor="middle">${esc(g.label)}</text>`;
+  });
+  el.innerHTML = svg + `<line class="axis" x1="${L}" x2="${W - R}" y1="${py(0)}" y2="${py(0)}"/></svg>`;
+}
+function renderEval() {
+  const all = S.summary.eval.sets;
+  const sets = all.filter((s) => s.models.some((m) => m.done));
+  const M = METRICS[S.metric], fmt = metricFmt(M);
+  const order = new Map();
+  sets.forEach((s) => s.models.forEach((m) => { if (!order.has(m.model)) order.set(m.model, m.name); }));
+  const models = [...order].map(([model, name]) => ({ model, name }));
+  const find = (set, key) => set.models.find((m) => m.model === key && m.done);
+  const label = (s) => `${s.name}（${s.n.toLocaleString()}）`;
+
+  // bars: only models evaluated on every set, so each group has the same bars
+  const onAll = models.filter((x) => sets.every((s) => find(s, x.model)));
+  const shown = onAll.length ? onAll : models;
+  // On wide screens the table's first column is as wide as the chart's left margin, so each set column sits under its bars.
+  const W = $("#eval-bars").clientWidth, left = W >= 760 ? Math.round(Math.min(260, W * 0.24)) : 0;
+  $("#eval-legend").innerHTML = shown.map((x) => `<span><i class="sw" style="background:${modelColor(x.model)}"></i>${esc(x.name)}</span>`).join("");
+  barChart($("#eval-bars"), {
+    fmt, left, max: M.pct ? 1 : null, tick: (v) => (M.pct ? (v * 100).toFixed(0) + "%" : fmtTick(v)),
+    groups: sets.map((s) => ({ label: W >= 600 ? label(s) : s.name, bars: shown.map((x) => {
+      const m = find(s, x.model);
+      return { color: modelColor(x.model), v: m ? M.get(m) : null, partial: m && m.done < m.total,
+        tip: m ? `${x.name} · ${s.name}: ${fmt(M.get(m))}${M.unit || "%"}${m.done < m.total ? `（${m.done}/${m.total}，未跑完）` : ""}` : "" };
+    }) })),
+  });
+
+  // paper-style table: change vs the step-0 model as small text, best per column in bold
+  let html = `<table class="t paper${left ? " cols" : ""}">${left ? `<colgroup><col style="width:${left}px"></colgroup>` : ""}<tr><th>模型（${M.unit || "%"}）</th>${sets.map((s) => `<th class="num" title="${esc(s.about || "")}">${esc(label(s))}</th>`).join("")}</tr>`;
+  const best = sets.map((s) => {
+    if (!M.better) return null;
+    const vs = s.models.filter((m) => m.done).map(M.get).filter((v) => v != null);
+    return vs.length > 1 ? (M.better > 0 ? Math.max(...vs) : Math.min(...vs)) : null;
+  });
+  models.forEach((x) => {
+    html += `<tr><td><span class="dot" style="background:${modelColor(x.model)}"></span>${esc(x.name)}</td>`;
+    sets.forEach((s, i) => {
+      const m = find(s, x.model), v = m ? M.get(m) : null;
+      if (v == null) { html += `<td class="num dim">—</td>`; return; }
+      const b = s.models.find((y) => y.step === 0 && y.done && y !== m);
+      let d = "";
+      if (b && M.get(b) != null) {
+        const dv = v - M.get(b), shownD = M.pct ? dv * 100 : dv, tone = Math.abs(shownD) < 0.05 || !M.better ? "" : dv * M.better > 0 ? "up" : "dn";
+        d = `<sub class="${tone}">${shownD > 0 ? "+" : ""}${shownD.toFixed(M.pct ? 1 : M.digits)}</sub>`;
+      }
+      const prog = m.done < m.total ? `<span class="prog">${m.done}/${m.total}</span>` : "";
+      html += `<td class="num${best[i] != null && v === best[i] ? " best" : ""}">${fmt(v)}${d}${prog}</td>`;
+    });
+    html += "</tr>";
   });
   $("#eval-table").innerHTML = html + "</table>";
+  let note = M.note + (sets.some((s) => s.models.some((m) => m.step === 0)) ? " 小字是相对底座（step 0）的变化。" : "");
+  if (S.metric === "ba") sets.forEach((s) => {
+    const off = s.models.filter((m) => m.done && m.official && m.official.macro != null);
+    if (off.length) note += ` ${s.name} 官方口径（${Object.keys(off[0].official.groups).length} 组宏平均）：${off.map((m) => `${m.name} ${pct(m.official.macro)}`).join("，")}。`;
+  });
+  $("#eval-note").textContent = note;
+  $("#eval-about").innerHTML = all.map((s) => `<div><b>${esc(s.name)}</b>：${esc(s.about || "")}</div>`).join("");
 
   // checkpoint curve on the checkpoint-choosing set
   const val = sets.find((s) => s.id === "val300");
   const ck = $("#ckpt-chart");
+  const lines = [
+    { name: "平衡准确率", color: "#f97316", get: (m) => m.ba },
+    { name: "真片召回", color: "#3b82f6", get: (m) => ratio(m.real), dash: true },
+    { name: "假片召回", color: "#ef4444", get: (m) => ratio(m.fake), dash: true },
+  ];
+  $("#ckpt-legend").innerHTML = lines.map((l) => `<span><i class="ln${l.dash ? " dash" : ""}" style="border-color:${l.color}"></i>${l.name}</span>`).join("");
   if (val) {
-    const ms = val.models.filter((m) => m.done).sort((a, b) => a.step - b.step);
+    const ms = val.models.filter((m) => m.done === m.total).sort((a, b) => a.step - b.step);
+    const pick = ms.filter((m) => m.step > 0).sort((a, b) => b.ba - a.ba)[0];
     lineChart(ck, { title: `${val.name}（${val.n} 条）`, time: false, yfmt: (v) => pct(v), yMin: 0.3, yMax: 0.9,
-      series: [
-        { name: "平衡准确率", color: "#f97316", x: ms.map((m) => m.step), y: ms.map((m) => m.ba), points: true },
-        { name: "真片召回", color: "#3b82f6", x: ms.map((m) => m.step), y: ms.map((m) => ratio(m.real)), points: true, dash: true },
-        { name: "假片召回", color: "#ef4444", x: ms.map((m) => m.step), y: ms.map((m) => ratio(m.fake)), points: true, dash: true },
-      ] });
+      mark: pick && { x: pick.step, label: `val 最高：step ${pick.step}` },
+      series: lines.map((l) => ({ name: l.name, color: l.color, dash: l.dash, points: true, x: ms.map((m) => m.step), y: ms.map(l.get) })) });
   }
   renderBaselines();
   renderStrata();
   renderOfficial();
 }
+const balanced = (r, f) => (r && f && r[1] && f[1] ? (r[0] / r[1] + f[0] / f[1]) / 2 : null);
 function renderBaselines() {
   const sets = S.summary.eval.sets, base = S.summary.eval.baselines;
   const dev = sets.find((s) => s.id === "dev200");
+  // Prefer balanced accuracy; fall back to what the source reports, and say so on the row.
+  const theirs = (b, paper) => {
+    const v = balanced(b.real, b.fake);
+    return { name: b.model, v: v ?? b.macro ?? b.acc, note: b.note, paper, tag: v == null && b.macro == null ? "准确率" : "" };
+  };
+  const ours = (pick) => (dev ? dev.models : []).filter((m) => m.done && m.subsets && m.subsets[pick]).map((m) => {
+    const sub = m.subsets[pick], v = balanced(sub.real, sub.fake);
+    return { name: m.name, model: m.model, v: v ?? sub.acc, tag: v == null ? "准确率" : "", note: `${sub.n} 条` };
+  });
   const groups = [];
-  const ours = (pick) => (dev ? dev.models : []).filter((m) => m.subsets).map((m) => ({ name: m.name, model: m.model, v: m.subsets[pick] && m.subsets[pick].acc, n: m.subsets[pick] && m.subsets[pick].n }));
-  groups.push({ title: "chosen96（开发集里的 96 条）", rows: [...ours("chosen96"), ...base.filter((b) => b.set === "chosen96").map((b) => ({ name: b.model, v: b.acc, note: b.note }))] });
-  groups.push({ title: "clean100（开发集里的 100 条）", rows: [...ours("clean100"), ...base.filter((b) => b.set === "clean100").map((b) => ({ name: b.model, v: b.acc, note: b.note }))] });
+  [["chosen96", "chosen96（开发集里的 96 条）"], ["clean100", "clean100（开发集里的 100 条）"]].forEach(([id, title]) =>
+    groups.push({ title, rows: [...ours(id), ...base.filter((b) => b.set === id).map((b) => theirs(b, false))] }));
   ["gbpp", "mintvid"].forEach((id) => {
     const set = sets.find((s) => s.id === id);
     if (!set) return;
     const rows = set.models.filter((m) => m.done).map((m) => {
       const official = id === "mintvid" && m.official && m.official.macro != null;
-      return { name: m.name, model: m.model, v: official ? m.official.macro : m.acc,
-        note: `${m.done}/${m.total} 条${m.done < m.total ? "（未跑完）" : ""}${id === "mintvid" ? (official ? " · 官方宏平均" : " · 普通准确率，跑完后换官方宏平均") : ""}` };
+      return { name: m.name, model: m.model, v: official ? m.official.macro : m.ba, tag: id === "mintvid" && !official ? "平衡准确率" : "",
+        note: `${m.done}/${m.total} 条${m.done < m.total ? "（未跑完）" : ""}${official ? " · 官方宏平均" : ""}` };
     });
-    base.filter((b) => b.set === id).forEach((b) => rows.push({ name: b.model, v: b.acc ?? b.macro, note: b.note, paper: true }));
-    groups.push({ title: `${set.name}（${set.n} 条）`, rows });
+    base.filter((b) => b.set === id).forEach((b) => rows.push(theirs(b, true)));
+    groups.push({ title: `${set.name}（${set.n.toLocaleString()} 条）`, rows });
   });
   $("#baselines").innerHTML = groups.map((g) => `<div class="group-title">${esc(g.title)}</div>` + g.rows.map((r) => {
-    const color = r.model ? modelColor(r.model) : "var(--dim)";
-    return `<div class="hbar" title="${esc(r.note || "")}"><span class="lab">${esc(r.name)}</span>
+    const color = r.model ? modelColor(r.model) : "var(--teal)";
+    return `<div class="hbar" title="${esc(r.note || "")}"><span class="lab">${esc(r.name)}${r.tag ? ` <span class="dim">${r.tag}</span>` : ""}</span>
       <span class="track ${r.paper ? "paper" : ""}"><i style="width:${((r.v || 0) * 100).toFixed(1)}%;background:${color};opacity:${r.paper ? 0.45 : 1}"></i></span>
       <span class="val">${pct(r.v)}</span></div>`;
   }).join("")).join("");
@@ -601,6 +688,7 @@ function init() {
   wireSeg("x", "x", renderMetrics);
   wireSeg("scale", "scale", renderMetrics);
   wireSeg("strata", "strata", renderStrata);
+  wireSeg("metric", "metric", renderEval);
   wireSeg("outcome", "outcome", renderFeed);
   $("#smooth").addEventListener("input", (e) => { S.smooth = +e.target.value; $("#smooth-v").textContent = S.smooth.toFixed(2); renderMetrics(); });
   $("#strata-set").addEventListener("change", (e) => { S.strataSet = e.target.value; renderStrata(); });
